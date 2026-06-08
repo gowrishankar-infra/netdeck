@@ -176,7 +176,7 @@ def _pick_icon(cats):
 
 def _parse_desktop(path):
     name = exec_ = None
-    cats = comment = ""
+    cats = comment = iconname = ""
     terminal = nodisplay = False
     typ = "Application"
     in_entry = False
@@ -201,6 +201,7 @@ def _parse_desktop(path):
                 elif k == "Hidden": nodisplay = nodisplay or v.lower() == "true"
                 elif k == "Categories": cats = v
                 elif k == "Comment" and not comment and "[" not in rawk: comment = v
+                elif k == "Icon" and not iconname and "[" not in rawk: iconname = v
                 elif k == "Type": typ = v
     except Exception:
         return None
@@ -208,7 +209,7 @@ def _parse_desktop(path):
         return None
     cmd = re.sub(r"%[fFuUdDnNickvm]", "", exec_).strip()
     return {"name": name, "cmd": cmd, "terminal": terminal,
-            "cats": cats, "comment": comment}
+            "cats": cats, "comment": comment, "iconname": iconname}
 
 
 def scan_apps():
@@ -230,10 +231,13 @@ def scan_apps():
     apps = []
     for binary, (argc, info) in best.items():
         desc = info["comment"] or info["cats"].replace(";", " ").strip()
+        iconname = info.get("iconname", "")
+        icon_url = ("/api/appicon?name=" + urllib.parse.quote(iconname)) if iconname else ""
         apps.append({
             "id": "app_" + re.sub(r"[^a-z0-9]+", "_", binary),
             "label": info["name"][:18],
             "icon": _pick_icon(info["cats"]),
+            "icon_url": icon_url,
             "group": "All Apps",
             "mode": "term" if info["terminal"] else "gui",
             "cmd": info["cmd"],
@@ -327,6 +331,31 @@ def run_output(cmd):
                 "output": "(timed out after %ds - command kept running too long)" % OUTPUT_TIMEOUT}
     except Exception as e:
         return {"ok": False, "mode": "output", "exit": -1, "output": "Error: %s" % e}
+
+
+ICON_THEMES = ["hicolor", "Adwaita", "gnome", "Papirus", "breeze", "Flat-Remix-Blue-Dark", "kali"]
+ICON_SIZES = ["scalable", "256x256", "192x192", "128x128", "96x96", "64x64", "48x48", "256x256@2", "32x32"]
+ICON_EXTS = [".png", ".svg"]
+
+
+def resolve_icon(name):
+    if not name:
+        return None
+    if os.path.isabs(name):
+        return name if os.path.isfile(name) else None
+    # pixmaps (flat)
+    for ext in ICON_EXTS + [".xpm"]:
+        p = "/usr/share/pixmaps/" + name + ext
+        if os.path.isfile(p):
+            return p
+    # themed icon dirs: <theme>/<size>/apps/<name>.<ext>
+    for theme in ICON_THEMES:
+        for size in ICON_SIZES:
+            for ext in ICON_EXTS:
+                p = "/usr/share/icons/%s/%s/apps/%s%s" % (theme, size, name, ext)
+                if os.path.isfile(p):
+                    return p
+    return None
 
 
 def _wmctrl_ids():
@@ -1067,6 +1096,18 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-heig
 .pillbtn{border:1px solid var(--line);background:var(--surface2);color:var(--accent);border-radius:9px;padding:0 15px;height:36px;font-family:inherit;font-size:12px;font-weight:700;flex:0 0 auto}
 .pillbtn.stopb{color:var(--danger);border-color:rgba(255,107,107,.4)}
 .pillbtn:active{transform:scale(.95)}
+
+.ic .appimg{width:32px;height:32px;object-fit:contain;border-radius:7px}
+.ic .emo{font-size:25px;line-height:1}
+.star{position:absolute;top:6px;left:6px;background:none;border:0;color:var(--faint);font-size:14px;padding:3px;line-height:1;z-index:3}
+.star.on{color:var(--warn)}
+.star:active{transform:scale(1.25)}
+.group{cursor:pointer;user-select:none}
+.tile:active{transform:scale(.94);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 10px 26px rgba(0,0,0,.5)}
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;gap:4px;justify-content:space-around;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:rgba(12,18,27,.93);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-top:1px solid var(--line)}
+.dock button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:0;color:var(--dim);font-family:inherit;font-size:9.5px;font-weight:600;padding:4px}
+.dock button .di{font-size:18px;line-height:1}
+.dock button:active{transform:scale(.9);color:var(--accent)}
 </style>
 </head>
 <body>
@@ -1253,6 +1294,12 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-heig
     <div class="foot" style="text-align:left;margin-top:12px">While running, anyone on your Wi-Fi can browse these files. Stop it when you're done.</div>
   </div>
 </div>
+<div class="dock" id="dock">
+  <button data-dock="term"><span class="di">&#9000;</span><span>Terminal</span></button>
+  <button data-dock="files"><span class="di">&#128193;</span><span>Files</span></button>
+  <button data-dock="windows"><span class="di">&#129695;</span><span>Windows</span></button>
+  <button data-dock="top"><span class="di">&#9650;</span><span>Top</span></button>
+</div>
 <script>
 var TILES=[];
 var board=document.getElementById('board');
@@ -1260,31 +1307,53 @@ var scrim=document.getElementById('scrim'), drawer=document.getElementById('draw
 
 function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
+function lsGet(k,def){try{var v=localStorage.getItem(k);return v?JSON.parse(v):def;}catch(e){return def;}}
+function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+function getFavs(){return lsGet('nd_favs',[]);}
+function isFav(id){return getFavs().indexOf(id)>=0;}
+function toggleFav(id){var f=getFavs();var i=f.indexOf(id);if(i>=0)f.splice(i,1);else f.push(id);lsSet('nd_favs',f);render(document.getElementById('q').value);}
+function getCollapsed(){return lsGet('nd_collapsed',['All Apps']);}
+function toggleCollapsed(g){var c=getCollapsed();var i=c.indexOf(g);if(i>=0)c.splice(i,1);else c.push(g);lsSet('nd_collapsed',c);render(document.getElementById('q').value);}
+
+function tileEl(t,idx){
+  var d=document.createElement('div');d.className='tile';d.style.animationDelay=(idx*0.02)+'s';
+  var iconInner=t.icon_url?('<img class="appimg" src="'+t.icon_url+'" alt="">'):('<span class="emo">'+t.icon+'</span>');
+  var tag=t.mode==='output'?'':'<span class="tag gui">desktop</span>';
+  d.innerHTML='<button class="star'+(isFav(t.id)?' on':'')+'" data-fav="1">\u2605</button><span class="ic">'+iconInner+'</span><span class="lb">'+esc(t.label)+'</span><span class="ds">'+esc(t.desc)+'</span>'+tag;
+  d.onclick=function(){fire(t);};
+  var sb=d.querySelector('[data-fav]');
+  if(sb)sb.onclick=function(ev){ev.stopPropagation();toggleFav(t.id);};
+  if(t.icon_url){var img=d.querySelector('.appimg');if(img){img.onerror=function(){var s=document.createElement('span');s.className='emo';s.textContent=t.icon;img.replaceWith(s);};}}
+  return d;
+}
+
+function renderGroup(name,tiles,collapsible){
+  var collapsed=collapsible && getCollapsed().indexOf(name)>=0;
+  var gh=document.createElement('div');gh.className='group';
+  gh.innerHTML='<h2>'+(collapsible?(collapsed?'\u25B8 ':'\u25BE '):'')+esc(name)+' <span style="color:var(--faint);font-weight:400">('+tiles.length+')</span></h2><span class="rule"></span>';
+  if(collapsible){gh.onclick=function(){toggleCollapsed(name);};}
+  board.appendChild(gh);
+  if(collapsed)return;
+  var grid=document.createElement('div');grid.className='grid';
+  tiles.forEach(function(t,i){grid.appendChild(tileEl(t,i));});
+  board.appendChild(grid);
+}
+
 function render(filter){
   filter=(filter||'').toLowerCase();
   board.innerHTML='';
+  var match=TILES.filter(function(t){return !filter || (t.label+' '+t.desc+' '+t.group).toLowerCase().indexOf(filter)>=0;});
+  if(!match.length){board.innerHTML='<div class="foot" style="margin-top:30px">no matching tiles</div>';return;}
+  if(!filter){
+    var favs=getFavs(),favTiles=[];
+    favs.forEach(function(id){var t=TILES.filter(function(x){return x.id===id;})[0];if(t)favTiles.push(t);});
+    if(favTiles.length)renderGroup('\u2605 Favorites',favTiles,false);
+  }
   var groups={};
-  TILES.forEach(function(t){
-    if(filter && (t.label+' '+t.desc+' '+t.group).toLowerCase().indexOf(filter)<0) return;
-    (groups[t.group]=groups[t.group]||[]).push(t);
-  });
-  var order=['Apps','System','Recon','Interactive'];
+  match.forEach(function(t){(groups[t.group]=groups[t.group]||[]).push(t);});
+  var order=['NetDeck Apps','Apps','Tools','System','Recon','Interactive','All Apps'];
   var keys=Object.keys(groups).sort(function(a,b){var ia=order.indexOf(a),ib=order.indexOf(b);return (ia<0?9:ia)-(ib<0?9:ib);});
-  var n=0;
-  keys.forEach(function(g){
-    var gh=document.createElement('div');gh.className='group';
-    gh.innerHTML='<h2>'+esc(g)+'</h2><span class="rule"></span>';board.appendChild(gh);
-    var grid=document.createElement('div');grid.className='grid';
-    groups[g].forEach(function(t){
-      var d=document.createElement('div');d.className='tile';d.style.animationDelay=(n*0.025)+'s';n++;
-      var tag = t.mode==='output' ? '' : '<span class="tag gui">desktop</span>';
-      d.innerHTML='<span class="ic">'+t.icon+'</span><span class="lb">'+esc(t.label)+'</span><span class="ds">'+esc(t.desc)+'</span>'+tag;
-      d.onclick=function(){fire(t);};
-      grid.appendChild(d);
-    });
-    board.appendChild(grid);
-  });
-  if(!n){board.innerHTML='<div class="foot" style="margin-top:30px">no matching tiles</div>';}
+  keys.forEach(function(g){renderGroup(g,groups[g],!filter);});
 }
 
 function openDrawer(t){
@@ -1645,6 +1714,9 @@ function shareRefresh(){fetch('/api/share',{cache:'no-store'}).then(function(r){
 document.getElementById('shareStart').onclick=function(){document.getElementById('shareOut').textContent='starting\u2026';post2('/api/share/start',{dir:document.getElementById('shareDir').value,port:document.getElementById('sharePort').value},shareRender);};
 document.getElementById('shareStop').onclick=function(){post2('/api/share/stop',{},function(){shareRefresh();});};
 
+document.querySelectorAll('[data-dock]').forEach(function(b){b.onclick=function(){var k=b.getAttribute('data-dock');
+  if(k==='term'){openTerminal('');}else if(k==='files'){openPanel('files');}else if(k==='windows'){openPanel('switcher');}else if(k==='top'){window.scrollTo({top:0,behavior:'smooth'});}};});
+
 function loadTiles(){
   fetch('/api/tiles',{cache:'no-store'}).then(function(r){return r.json();})
     .then(function(d){ if(d&&d.length){TILES=d;render('');} else { board.innerHTML='<div class="foot" style="margin-top:40px">connecting to server\u2026</div>'; setTimeout(loadTiles,1500); } })
@@ -1714,6 +1786,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(fs_read(arg("path"))))
         elif route == "/api/fs/image":
             self.serve_image(arg("path"))
+        elif route == "/api/appicon":
+            self.serve_appicon(arg("name"))
         elif route == "/manifest.webmanifest":
             self._send(200, MANIFEST, "application/manifest+json")
         elif route == "/icon-512.png":
@@ -1731,6 +1805,19 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, data, ctype)
         except Exception as e:
             self._send(404, json.dumps({"ok": False, "error": str(e)}))
+
+    def serve_appicon(self, name):
+        p = resolve_icon(name)
+        if not p or p.endswith(".xpm"):
+            self._send(404, json.dumps({"ok": False}))
+            return
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+            ctype = "image/svg+xml" if p.endswith(".svg") else (mimetypes.guess_type(p)[0] or "image/png")
+            self._send(200, data, ctype)
+        except Exception:
+            self._send(404, json.dumps({"ok": False}))
 
     def _read_json(self):
         try:
