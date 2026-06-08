@@ -1,0 +1,21 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# NetDeck boot auto-start — used by the Termux:Boot add-on.
+# Copy this to  ~/.termux/boot/start-netdeck  and `chmod +x` it.
+# Runs automatically a few seconds after the phone boots (if OxygenOS allows auto-start).
+termux-wake-lock
+sleep 8
+pkill -f "com.termux.x11" 2>/dev/null
+pkill -f "termux-x11" 2>/dev/null
+sleep 2
+termux-x11 :0 -listen tcp >/dev/null 2>&1 &
+sleep 4
+nethunter << 'KALI'
+export DISPLAY=127.0.0.1:0
+pkill -f xfwm4 2>/dev/null
+sleep 1
+nohup xfwm4 >/tmp/xfwm4.log 2>&1 &
+pkill -f netdeck.py 2>/dev/null
+sleep 1
+nohup python3 ~/netdeck.py >/tmp/netdeck.log 2>&1 &
+sleep 2
+KALI
